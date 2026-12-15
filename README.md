@@ -11,6 +11,7 @@ Containers so far:
 | --- | --- | --- |
 | [`dynamic_array.h`](dynamic_array.h) | Growable contiguous array | macro-generated typed API |
 | [`ring_buffer.h`](ring_buffer.h) | Double-ended ring buffer (grows, never overwrites) | macro-generated typed API |
+| [`priority_queue.h`](priority_queue.h) | Binary heap with comparator context and bulk construction | macro-generated typed API |
 | [`string_builder.h`](string_builder.h) | Growable byte string builder | single-header, `sb_*` API |
 
 ## Why
@@ -26,11 +27,11 @@ assume a hosted libc. This library tries to avoid all three:
   an arena/pool/`bump` and the container never touches the heap behind your back.
 - **Freestanding-friendly.** Define `*_NO_STDLIB` before including and the
   `malloc`/`free` adapter disappears; `NULL` init then fails cleanly instead of
-  silently linking libc. Only `<stddef.h>` remains.
+  silently linking libc. Only freestanding standard headers are required.
 - **Errors you can see.** Fallible operations return `0` on success and `1` on
   failure, and a failure never changes the container. No `errno`, no hidden
   state, no aborting on allocation failure.
-- **Read-only iterators.** One uniform pattern across every container, with
+- **Read-only iterators.** One uniform pattern for arrays and ring buffers, with
   borrowed `const` pointers and no allocation.
 
 It works equally well as a hosted-C convenience library or as an embedded /
@@ -113,9 +114,64 @@ void greet(string_builder* sb) {
 `sb_take` hands the buffer over without copying, so you can transfer ownership
 and release it with the allocator that produced it.
 
+### Priority queue
+
+The comparator returns true when its first element has higher priority.
+Elements and comparator settings must retain their ordering while queued.
+
+```c
+#include "dynamic_array.h"
+#include "priority_queue.h"
+
+DYNAMIC_ARRAY_DECLARE(ints, int)
+DYNAMIC_ARRAY_DEFINE(ints, int)
+PRIORITY_QUEUE_DECLARE(pq, int)
+PRIORITY_QUEUE_DEFINE(pq, int)
+
+static bool higher_priority(void* context, const int* a, const int* b) {
+    (void)context;
+    return *a > *b;
+}
+
+static int array_next(void* context, const int** out) {
+    return ints_iter_next(context, out);
+}
+
+/* values must be initialized. Returns 0 on success, 1 on failure. */
+int consume_batch(const ints_dynamic_array* values) {
+    pq_priority_queue queue;
+    if (pq_init(&queue, NULL, higher_priority, NULL)) return 1;
+
+    ints_iter it = ints_iter_begin(values);
+    int result = pq_construct(&queue, 100, array_next, &it);
+    if (!result) {
+        int value;
+        while (!pq_dequeue(&queue, &value)) {
+            /* Use value; highest priority comes first. */
+        }
+    }
+    pq_destroy(&queue);
+    return result;
+}
+```
+
+`construct` requires an empty, initialized queue. It copies at most `n` elements,
+stopping earlier if the source is exhausted. It never calls `next` beyond that
+limit; zero consumes nothing. Heap construction takes O(m) for m copied elements.
+`next` returns `1` with a borrowed element pointer, `0` for exhaustion, or `-1`
+for error. The pointer must remain valid until the next call.
+
+Construction uses temporary storage and preserves the queue on failure, including
+its previous capacity and storage pointer. Source advancement and callback side
+effects cannot be undone. The caller owns and cleans up source context.
+
+Use `enqueue` for individual insertions, `top` for read-only access, and `dequeue`
+to remove the highest-priority element. The queue copies values; it does not own
+resources referenced by those values or by either callback context.
+
 ### Iterators
 
-Identical shape in every container, forward and backward, allocation-free:
+Arrays and ring buffers use the same allocation-free forward/backward pattern:
 
 ```c
 point_vec_iter it = point_vec_iter_begin(&points);
@@ -192,6 +248,5 @@ cc -ffreestanding -DDYNAMIC_ARRAY_NO_STDLIB -DRING_BUFFER_NO_STDLIB \
 Planned containers:
 
 - **Hash map** — open addressing, custom allocator, same error conventions.
-- **Priority queue** — binary heap over the existing containers.
 - **Fixed-capacity array** — bounded storage that rejects growth instead of
   allocating.

@@ -101,10 +101,18 @@ size_t PREFIX##_capacity(const PREFIX##_priority_queue* prioq);                 
 int PREFIX##_is_empty(const PREFIX##_priority_queue* prioq);                                                          \
                                                                                                                       \
 /* Returns a borrowed read-only pointer to the highest-priority element, or NULL
- * when empty or prioq is NULL. Growth, enqueue, dequeue, construct, clear, and
+ * when empty or prioq is NULL. Growth, enqueue, dequeue, replace_top, construct, clear, and
  * destroy may invalidate it or change which element it refers to. */                                             \
 const TYPE* PREFIX##_top(const PREFIX##_priority_queue* prioq);                                                       \
                                                                                                                       \
+/* Replaces the highest-priority element and optionally returns the old value.
+ * out may be NULL to discard it; otherwise it must point to writable TYPE
+ * storage outside the queue's backing allocation.
+ * Runs in O(log size) without allocating; preserves size and capacity.
+ * On success, returns 0 and copies the removed value to non-NULL out.
+ * On failure, returns 1 for an empty or NULL prioq; out remains unchanged. */                                     \
+int PREFIX##_replace_top(PREFIX##_priority_queue* prioq, TYPE value, TYPE* out); \
+\
 /* Reserves capacity elements without changing size or ordering. Never shrinks;
  * requests within existing capacity, including zero, succeed without allocation.
  * On success, returns 0. On failure, returns 1 without changing prioq. */                                         \
@@ -281,6 +289,16 @@ const TYPE* PREFIX##_top(const PREFIX##_priority_queue* prioq) {                
 	if (prioq->size == 0) return NULL;                                                                            \
 	return &prioq->data[0];                                                                                       \
 }                                                                                                                     \
+                                                                                                                      \
+int PREFIX##_replace_top(PREFIX##_priority_queue* prioq, TYPE value, TYPE* out) { \
+	if (!prioq || !prioq->data) return 1; \
+	if (prioq->size == 0) return 1; \
+	\
+	if (out) *out = prioq->data[0]; \
+	prioq->data[0] = value; \
+	PREFIX##_internal_heapify(prioq, 0); \
+	return 0; \
+} \
                                                                                                                       \
 int PREFIX##_reserve(PREFIX##_priority_queue* prioq, size_t capacity) {                                               \
 	if (!prioq) return 1;                                                                                         \

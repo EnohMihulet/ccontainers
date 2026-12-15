@@ -1,6 +1,11 @@
 #ifndef DYNAMIC_ARRAY_H
 #define DYNAMIC_ARRAY_H
-/* Invoke DYNAMIC_ARRAY_DECLARE(PREFIX, TYPE) at file scope, without a semicolon.
+/* Stores shallow element copies in a growable contiguous array.
+ * Capacity: grows geometrically on insertion, limited by allocation and size_t.
+ * Initialization: call init before use; zero initialization permits clear/destroy.
+ * Concurrency: no internal synchronization. Callers must serialize shared access.
+ *
+ * Invoke DYNAMIC_ARRAY_DECLARE(PREFIX, TYPE) at file scope, without a semicolon.
  * Put declarations in a guarded header when shared by multiple source files.
  * DYNAMIC_ARRAY_DEFINE(PREFIX, TYPE) follows matching declarations in exactly
  * 1 translation unit per prefix. Both macros may be used directly in a .c file.
@@ -20,6 +25,7 @@
  * Unless noted, container pointers must be non-NULL and initialized.
  * Growth may invalidate all element pointers. Insert/remove shift elements,
  * so a pointer may refer to a different value even without reallocation.
+ * Non-NULL removal outputs must point to writable TYPE storage outside the array.
  */
 
 #include <stddef.h>
@@ -54,73 +60,93 @@ typedef struct PREFIX##_iter {                                                  
 	size_t index;                                                                            \
 } PREFIX##_iter;                                                                                 \
                                                                                                  \
-/* Initialize without allocating; the destination may be uninitialized but must
+/* Initializes darray without allocating; the destination may be uninitialized but must
  * not own storage. Both allocator callbacks are required; the allocator is copied
  * and its context must outlive the array's allocations. NULL selects malloc/free,
  * or fails if DYNAMIC_ARRAY_NO_STDLIB is defined.
+ * Destroy an owning array before reinitializing it; init does not release storage.
+ * On success, returns 0. On failure, returns 1 without changing darray.
  */                                                                                              \
 int PREFIX##_init(PREFIX##_dynamic_array* darray, const container_allocator* allocator);         \
                                                                                                  \
-/* Free backing storage and reset the object, not the caller-owned struct itself.
+/* Releases backing storage and resets the object, not the caller-owned struct itself.
  * Accepts NULL and zero-initialized objects.
  */                                                                                              \
 void PREFIX##_destroy(PREFIX##_dynamic_array* darray);                                           \
                                                                                                  \
-/* Retain capacity and allocator. Accepts NULL and zero-initialized objects. */                  \
+/* Removes all elements, retaining capacity and allocator.
+ * Accepts NULL and zero-initialized objects. */                                                   \
 void PREFIX##_clear(PREFIX##_dynamic_array* darray);                                             \
                                                                                                  \
+/* Returns the element count, or 0 for NULL. */                                                   \
 size_t PREFIX##_size(const PREFIX##_dynamic_array* darray);                                      \
+/* Returns allocated capacity in elements, or 0 for NULL. */                                     \
 size_t PREFIX##_capacity(const PREFIX##_dynamic_array* darray);                                  \
+/* Returns 1 when empty or NULL, otherwise 0. */                                                  \
 int PREFIX##_is_empty(const PREFIX##_dynamic_array* darray);                                     \
                                                                                                  \
-/* Borrowed storage, or NULL if none is allocated. Only [0, size) holds elements. */             \
+/* Returns borrowed storage, or NULL if none is allocated. Only [0, size) holds elements. */      \
 TYPE* PREFIX##_data(PREFIX##_dynamic_array* darray);                                             \
 const TYPE* PREFIX##_const_data(const PREFIX##_dynamic_array* darray);                           \
                                                                                                  \
-/* Return NULL for index >= size. Returned pointers are borrowed. */                             \
+/* Returns a borrowed element pointer, or NULL for index >= size. */                             \
 TYPE* PREFIX##_at(PREFIX##_dynamic_array* darray, size_t index);                                 \
 const TYPE* PREFIX##_const_at(const PREFIX##_dynamic_array* darray, size_t index);               \
                                                                                                  \
-/* Ensure capacity for at least this many elements; preserve size and never shrink.
+/* Reserves capacity elements without changing size or shrinking storage.
  * Requests within current capacity succeed without allocating.
+ * On success, returns 0. On failure, returns 1 without changing darray.
  */                                                                                              \
 int PREFIX##_reserve(PREFIX##_dynamic_array* darray, size_t capacity);                           \
                                                                                                  \
+/* Appends a copy of value, growing storage if needed.
+ * On success, returns 0. On failure, returns 1 without changing darray. */                        \
 int PREFIX##_push_back(PREFIX##_dynamic_array* darray, TYPE value);                              \
                                                                                                  \
-/* Fail when empty. out may be NULL to discard the value; retain capacity. */                    \
+/* Removes the last element, retaining capacity. out may be NULL to discard it.
+ * On success, returns 0 and copies the value to non-NULL out.
+ * On failure, returns 1 when empty, leaving darray and out unchanged. */                          \
 int PREFIX##_pop_back(PREFIX##_dynamic_array* darray, TYPE* out);                                \
                                                                                                  \
-/* index may equal size to append; index > size fails. */                                        \
+/* Inserts a copy of value before index, shifting the suffix to preserve order.
+ * index may equal size to append. Grows storage if needed.
+ * On success, returns 0. On failure, including index > size, returns 1 unchanged. */             \
 int PREFIX##_insert(PREFIX##_dynamic_array* darray, size_t index, TYPE value);                   \
                                                                                                  \
-/* Preserve order and capacity; index >= size fails. out may be NULL to discard the value. */    \
+/* Removes the element at index, preserving order and capacity.
+ * out may be NULL to discard the value.
+ * On success, returns 0 and copies the removed value to non-NULL out.
+ * On failure, returns 1 for index >= size, leaving darray and out unchanged. */                   \
 int PREFIX##_remove(PREFIX##_dynamic_array* darray, size_t index, TYPE* out);                    \
                                                                                                  \
-/* Initialize new elements with (TYPE){0}. Shrinking retains capacity and does
+/* Sets the element count to size, initializing new elements with (TYPE){0}.
+ * Shrinking retains capacity and does
  * not clean up element-owned resources.
+ * On success, returns 0. On failure, returns 1 without changing darray.
  */                                                                                              \
 int PREFIX##_resize(PREFIX##_dynamic_array* darray, size_t size);                                \
                                                                                                  \
-/* Read-only, allocation-free traversal in index order. Keep the container alive
+/* Creates an iterator before the first element for read-only, allocation-free
+ * traversal in index order. Keep darray alive
  * and at the same address. Changes to size, positions, or storage invalidate
  * iterators; no-op operations do not. Iterator fields are implementation details.
  */                                                                                              \
 PREFIX##_iter PREFIX##_iter_begin(const PREFIX##_dynamic_array* darray);                         \
                                                                                                  \
-/* Construct an iterator after the last element; next returns 0, prev yields the last. */         \
+/* Creates an iterator after the last element; next returns 0, prev yields the last. */            \
 PREFIX##_iter PREFIX##_iter_end(const PREFIX##_dynamic_array* darray);                           \
                                                                                                  \
-/* Begin positions before the first result. next yields a borrowed pointer and
- * advances: 1 for an element, 0 for exhaustion (sets *out to NULL). Repeated calls
- * after exhaustion return 0. iter and out must be non-NULL; iter must be valid.
+/* Yields the next element and advances iter.
+ * iter and out must be non-NULL; iter must be valid. Returned pointers are borrowed.
+ * Returns 1 for an element, 0 for exhaustion (sets *out to NULL); never returns -1.
+ * Repeated calls after exhaustion return 0.
  */                                                                                              \
 int PREFIX##_iter_next(PREFIX##_iter* iter, const TYPE** out);                                    \
                                                                                                  \
-/* Move backward, then yield a borrowed pointer. Start at iter_end for reverse traversal.
- * Return 1 for an element, 0 at the beginning (sets *out to NULL); repeated calls
- * remain exhausted. Switching direction yields the same element again. iter and
- * out must be non-NULL; iter must be valid.
+/* Moves backward, then yields a borrowed pointer. Start at iter_end for reverse traversal.
+ * iter and out must be non-NULL; iter must be valid.
+ * Returns 1 for an element, 0 at the beginning (sets *out to NULL); never returns -1.
+ * Repeated calls remain exhausted. Switching direction yields the same element again.
  */                                                                                              \
 int PREFIX##_iter_prev(PREFIX##_iter* iter, const TYPE** out);
 	

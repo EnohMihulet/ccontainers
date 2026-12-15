@@ -1,7 +1,14 @@
 #ifndef STRING_BUILDER_H
 #define STRING_BUILDER_H
 
-/* Define STRING_BUILDER_IMPLEMENTATION in exactly 1 file.
+/* Builds an owned, growable byte string with a trailing null terminator.
+ * Capacity: append/insert grow geometrically; allocation and size_t limit growth.
+ * Sizes and indices count bytes, excluding the terminator. Embedded nulls are allowed.
+ * Initialization: call sb_init or zero-initialize before use. A zero-initialized
+ * builder uses malloc/free on growth; no-stdlib growth requires an explicit allocator.
+ * Concurrency: no internal synchronization. Callers must serialize shared access.
+ *
+ * Define STRING_BUILDER_IMPLEMENTATION in exactly 1 file.
  * Define STRING_BUILDER_NO_STDLIB in all files to omit hosted-library use,
  * including the malloc/free adapter and formatted append.
  * C99 or later; <stddef.h> is a freestanding header.
@@ -37,63 +44,86 @@ typedef struct {
  * Without an allocator, growth uses malloc/free or fails with NO_STDLIB.
  */
 
-/* Initialize without allocating; sb may be uninitialized but must not own a buffer.
+/* Initializes sb without allocating; sb must be non-NULL and must not own a buffer.
  * The allocator is copied; both callbacks are required. Its context must outlive
  * the builder's allocations, including detached buffers.
  * NULL selects malloc/free or fails if STRING_BUILDER_NO_STDLIB is defined.
+ * Destroy an owning builder before reinitializing it; init does not release storage.
+ * On success, returns 0. On failure, returns 1 without changing sb.
  */
 int sb_init(string_builder* sb, const container_allocator* allocator);
 
-/* Release the buffer and reset to the zero-initialized state. Accepts NULL. */
+/* Releases the buffer and resets sb to the zero-initialized state.
+ * Accepts NULL and zero-initialized objects. Invalidates borrowed buffer pointers. */
 void sb_destroy(string_builder* sb);
 
-/* Empty the string, retaining capacity and allocator. Accepts NULL. */
+/* Empties the string, retaining capacity and allocator.
+ * Accepts NULL and zero-initialized objects. */
 void sb_clear(string_builder* sb);
 
-/* Ensure room for capacity content bytes; preserve size and never shrink. */
+/* Reserves capacity content bytes without changing size or shrinking storage.
+ * Requests within current capacity, including zero, succeed without allocating.
+ * On success, returns 0. On failure, returns 1 without changing sb. */
 int sb_reserve(string_builder* sb, size_t capacity);
 
-/* Append one byte, including '\0'. */
+/* Appends c as one byte, including '\0', growing storage if needed.
+ * On success, returns 0. On failure, returns 1 without changing sb. */
 int sb_append_char(string_builder* sb, char c);
 
-/* Append a non-NULL, null-terminated string, excluding its terminator. */
+/* Appends a copy of str, excluding its terminator.
+ * str must be non-NULL and null-terminated. An empty string is a no-op.
+ * On success, returns 0. On failure, returns 1 without changing sb. */
 int sb_append(string_builder* sb, const char* str);
 
-/* Append len bytes. str may be NULL only when len is 0. */
+/* Appends a copy of len bytes from str, which need not be null-terminated.
+ * str must point to at least len readable bytes; it may be NULL when len is zero.
+ * Zero len is a no-op.
+ * On success, returns 0. On failure, returns 1 without changing sb. */
 int sb_append_slice(string_builder* sb, const char* str, size_t len);
 
 #ifndef STRING_BUILDER_NO_STDLIB
-/* Append printf-style output using vsnprintf; formatting errors return 1.
+/* Appends printf-style output using vsnprintf.
  * fmt must be non-NULL; %n and arguments pointing into the builder are unsupported.
  * Nonempty output replaces the buffer on success, invalidating all buffer pointers.
+ * On success, returns 0. On failure, including formatting errors, returns 1
+ * without changing sb.
  */
 int sb_append_format(string_builder* sb, const char* fmt, ...);
 #endif
 
-/* Insert a non-NULL, null-terminated string, excluding its terminator.
- * index may equal size to append; index > size fails.
+/* Inserts a copy of str at byte offset index, excluding its terminator.
+ * str must be non-NULL and null-terminated. index may equal size to append.
+ * On success, returns 0. On failure, including index > size, returns 1
+ * without changing sb.
  */
 int sb_insert(string_builder* sb, size_t index, const char* str);
 
-/* Erase len bytes, preserving order and capacity.
- * Fail if index > size or len > size - index; len == 0 is a no-op at a valid index.
+/* Erases len bytes starting at index, preserving order and capacity.
+ * len == 0 is a no-op when index <= size.
+ * On success, returns 0. On failure, returns 1 if index > size or
+ * len > size - index, without changing sb.
  */
 int sb_erase(string_builder* sb, size_t index, size_t len);
 
-/* Return a borrowed C string, or "" if no buffer exists. Do not free or modify it.
+/* Returns a borrowed C string, or "" if sb is NULL or has no buffer.
+ * Do not free or modify it. Growth, take, and destroy invalidate buffer pointers;
+ * editing operations may change the contents they refer to.
  * C string functions stop at the first embedded null; size counts all content.
  */
 const char* sb_cstr(const string_builder* sb);
 
-/* Detach the buffer without copying; return NULL if none exists.
- * Reset data/size/capacity, retaining the allocator. Save size first if needed.
- * Optionally write its allocator (zeroed for NULL); output must not alias sb/data.
- * Release the result with the matching deallocate(context, result), not necessarily
- * free(). If allocator is NULL, the caller must already know how to release it.
+/* Transfers ownership of the buffer to the caller without copying.
+ * allocator may be NULL; otherwise it must point to writable storage outside sb
+ * and its buffer. Save size first if needed.
+ * Returns the buffer and resets data/size/capacity, retaining sb's allocator.
+ * Writes the matching allocator to non-NULL allocator. Release the result using
+ * deallocate(context, result), not necessarily free(). If allocator is NULL,
+ * the caller must already know how to release it.
+ * Returns NULL if sb is NULL or has no buffer; zeroes non-NULL allocator.
  */
 char* sb_take(string_builder* sb, container_allocator* allocator);
 
-/* Return 1 when size is 0, otherwise 0. */
+/* Returns 1 when size is zero, otherwise 0. Returns 0 for NULL. */
 int sb_is_empty(const string_builder* sb);
 
 #endif
